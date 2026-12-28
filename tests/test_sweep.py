@@ -14,6 +14,7 @@ from crashlytics_sweep.sweep import run_sweep
 APP_ID = "1:123456789012:ios:0123456789abcdef"
 REPO = "octo-org/mobile"
 REPO_ID = 12345
+REPO_API = f"https://api.github.com/repositories/{REPO_ID}"
 ISSUE_ID = "sample-bucket"
 MARKER = f"Crashlytics-Issue: {APP_ID} {ISSUE_ID}"
 # The reporting window spans a different UTC date than its local end date.
@@ -66,6 +67,29 @@ class SweepTest(unittest.TestCase):
         self.note = body["body"]
         return 200, b"{}"
 
+    def _read_gh(self, args: list[str], *, confirm_http_status: bool) -> str:
+        if args == ["api", f"https://api.github.com/repos/{REPO}"]:
+            return json.dumps(
+                {"id": REPO_ID, "full_name": REPO, "permissions": {"push": True}}
+            )
+        self.assertEqual(args, ["api", f"{REPO_API}/labels/{LABEL}"])
+        return json.dumps({"name": LABEL})
+
+    def _issue_pages(self, url: str) -> tuple[bytes, ...]:
+        address = urllib.parse.urlsplit(url)
+        self.assertEqual(
+            f"{address.scheme}://{address.netloc}{address.path}", f"{REPO_API}/issues"
+        )
+        query = urllib.parse.parse_qs(address.query)
+        self.assertEqual(query["labels"], [LABEL])
+        state = query.get("state", ["open"])[0]
+        visible = [
+            issue
+            for issue in self.repo_issues
+            if state == "all" or issue.get("state", "open") == state
+        ]
+        return (json.dumps(visible).encode(),)
+
     def _file_issue(
         self,
         args: list[str],
@@ -74,6 +98,9 @@ class SweepTest(unittest.TestCase):
         confirm_http_status: bool,
         retry_from_http_status: bool,
     ) -> str:
+        self.assertEqual(
+            args, ["api", f"{REPO_API}/issues", "--method", "POST", "--input", "-"]
+        )
         body: dict[str, object] = json.loads(stdin)
         self.filed_titles.append(body["title"])
         number = len(self.repo_issues) + 1
@@ -89,17 +116,17 @@ class SweepTest(unittest.TestCase):
         with (
             patch(
                 "crashlytics_sweep.github.read_gh_pages",
-                return_value=(json.dumps(self.repo_issues).encode(),),
+                side_effect=self._issue_pages,
             ),
             patch("crashlytics_sweep.github.run_gh", side_effect=self._file_issue),
             patch(
                 "crashlytics_sweep.github.read_gh",
-                return_value='{"name":"crashlytics-sweep"}',
+                side_effect=self._read_gh,
             ),
         ):
             run_sweep(
                 firebase,
-                GitHubIssues(REPO, REPO_ID, True),
+                GitHubIssues.resolve(REPO),
                 APP_ID,
                 now=NOW,
                 lookback_days=7,
@@ -116,30 +143,29 @@ class SweepTest(unittest.TestCase):
 
     def test_next_run_recovers_a_backlink_without_refiling(self) -> None:
         self.reject_note = True
-        with self.assertRaisesRegex(SweepError, r"add this note.*tracked repo=12345"):
+        with self.assertRaisesRegex(
+            SweepError, r"add this note.*repositories/12345/issues/1"
+        ):
             self._run(file=True)
         self.assertIn(MARKER, str(self.repo_issues[0]["body"]))
         self.assertIsNone(self.note)
 
         self.reject_note = False
         self.repo_issues[0]["state"] = "closed"
+        self.repo_issues[0]["labels"] = [{"name": "Crashlytics-Sweep"}]
         self._run(file=True)
         self.assertEqual(self.filed_titles, ["Crashlytics: ExampleIssue"])
-        self.assertEqual(
-            self.note, f"[tracked repo={REPO_ID} -> https://github.com/{REPO}/issues/1]"
-        )
+        self.assertEqual(self.note, f"[tracked -> {REPO_API}/issues/1]")
 
         # An existing backlink is the source of truth on later runs.
         self.repo_issues.clear()
-        assert self.note is not None
-        self.note = self.note.replace(REPO, "octo-org/old-name")
         self._run(file=True)
         self.assertEqual(self.repo_issues, [])
 
     def test_only_exact_issue_markers_and_destination_notes_suppress_filing(
         self,
     ) -> None:
-        self.note = f"[tracked repo=54321 -> https://github.com/{REPO}/issues/1]"
+        self.note = "[tracked -> https://api.github.com/repositories/54321/issues/1]"
         self.repo_issues = [
             {"number": 1, "body": MARKER, "labels": []},
             {"number": 2, "body": f"{MARKER}-longer", "labels": [{"name": LABEL}]},
@@ -152,9 +178,7 @@ class SweepTest(unittest.TestCase):
         ]
         self._run(file=True)
         self.assertEqual(len(self.repo_issues), 4)
-        self.assertEqual(
-            self.note, f"[tracked repo={REPO_ID} -> https://github.com/{REPO}/issues/4]"
-        )
+        self.assertEqual(self.note, f"[tracked -> {REPO_API}/issues/4]")
 
     def test_labeled_issue_with_more_than_one_marker_blocks_filing(self) -> None:
         self.repo_issues = [

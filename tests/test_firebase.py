@@ -3,9 +3,10 @@ import unittest
 import urllib.parse
 from collections import deque
 
-from crashlytics_sweep.firebase import CrashlyticsClient, TransportError
+from crashlytics_sweep.firebase import CrashlyticsClient
 from crashlytics_sweep.login import FirebaseLogin
 from crashlytics_sweep.response import SweepError
+from crashlytics_sweep.transport import TransportError
 
 
 class FirebaseTest(unittest.TestCase):
@@ -67,6 +68,8 @@ class FirebaseTest(unittest.TestCase):
             self.urls.append(url)
             if len(self.urls) == 1:
                 raise TransportError("connection closed")
+            if len(self.urls) == 2:
+                return 502, b"Bad Gateway"
             assert body is not None
             form.update(urllib.parse.parse_qs(body.decode()))
             return 200, json.dumps(
@@ -78,6 +81,6 @@ class FirebaseTest(unittest.TestCase):
         )
         self.assertEqual(login.token(), "synthetic")
         self.assertEqual(login.token(), "synthetic")
-        self.assertEqual(len(self.urls), 2)
-        self.assertEqual(self.delays, [5])
+        self.assertEqual(len(self.urls), 3)
+        self.assertEqual(self.delays, [5, 20])
         self.assertEqual(form["refresh_token"], ["test-refresh"])

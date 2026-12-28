@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sys
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -13,8 +12,8 @@ import google.auth.exceptions
 import google.auth.transport
 from google.oauth2.credentials import Credentials
 
-from .firebase import READ_RETRY_DELAYS_SECONDS, Transport, TransportError, request
 from .response import SweepError, as_object, decode, is_object
+from .transport import Transport, request, retry_request
 
 TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
 
@@ -82,22 +81,16 @@ class _Request(google.auth.transport.Request):
         timeout: float | None = None,
         **kwargs: object,
     ) -> _Response:
-        # Google Auth handles status-based retry. A failed connection has no
-        # response for that loop to inspect, so retry it at the transport seam.
-        for delay in (*READ_RETRY_DELAYS_SECONDS, None):
-            try:
-                return _Response(
-                    *self._transport(method, url, body, dict(headers or {}))
-                )
-            except TransportError as exc:
-                if delay is None:
-                    raise
-                print(
-                    f"Firebase login exchange: {exc}. Retrying in {delay}s.",
-                    file=sys.stderr,
-                )
-                self._sleep(delay)
-        raise AssertionError("refresh exchange must return or raise")
+        # Retrying here covers gateway responses before Google Auth tries to
+        # parse an OAuth payload and puts status and connection retries under
+        # the same attempt budget.
+        return _Response(
+            *retry_request(
+                lambda: self._transport(method, url, body, dict(headers or {})),
+                "Firebase login exchange",
+                self._sleep,
+            )
+        )
 
 
 class FirebaseLogin:
@@ -145,8 +138,6 @@ class FirebaseLogin:
                     "Firebase login rejected. Run firebase login --reauth."
                 ) from None
             raise SweepError("Firebase login exchange failed") from None
-        except SweepError as exc:
-            raise SweepError(f"Firebase login exchange: {exc}") from None
         except (
             google.auth.exceptions.GoogleAuthError,
             TypeError,

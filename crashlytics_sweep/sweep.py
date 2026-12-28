@@ -76,7 +76,7 @@ def run_sweep(
                 filing.bucket.issue_title, filing.bucket.issue_body
             )
             print(f"Created issue #{issue} for bucket {filing.bucket.issue_id}")
-        note = tracking_note(github.name, github.repository_id, issue)
+        note = tracking_note(github.repository_id, issue)
         try:
             firebase.create_note(filing.bucket.issue_id, note)
         except SweepError as exc:

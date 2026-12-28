@@ -76,17 +76,22 @@ def _count(metrics: dict[str, object], key: str) -> int:
     raise SweepError(f"Crashlytics metric {key} must be a decimal count")
 
 
-def tracking_note(repository: str, repository_id: int, number: int) -> str:
-    return f"[tracked repo={repository_id} -> https://github.com/{repository}/issues/{number}]"
+def github_repository_url(repository_id: int) -> str:
+    return f"https://api.github.com/repositories/{repository_id}"
+
+
+def github_issue_url(repository_id: int, number: int) -> str:
+    return f"{github_repository_url(repository_id)}/issues/{number}"
+
+
+def tracking_note(repository_id: int, number: int) -> str:
+    return f"[tracked -> {github_issue_url(repository_id, number)}]"
 
 
 def tracking_number(repository_id: int, notes: list[dict[str, object]]) -> int | None:
-    # The URL is for navigation. The numeric repository id owns matching so
-    # a renamed repository and a replacement at the old slug stay distinct.
-    pattern = re.compile(
-        rf"\[tracked repo={repository_id} -> https://github\.com/"
-        r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/issues/([1-9][0-9]{0,18})\]"
-    )
+    # The API locator stays tied to the repository even after slug reuse.
+    issue_root = re.escape(github_repository_url(repository_id))
+    pattern = re.compile(rf"\[tracked -> {issue_root}/issues/([1-9][0-9]{{0,18}})\]")
     for note in notes:
         match = pattern.fullmatch(string_field(note, "body"))
         if match:

@@ -45,9 +45,13 @@ Choose a GitHub repository whose visibility is suitable for that information.
 ## How repeat runs work
 
 A bucket's identity comes from its Firebase App ID and Crashlytics issue ID.
-A note on the bucket links to the GitHub issue and records the repository's
-numeric ID, which stays stable across renames. That issue owns the bucket even
-after it closes.
+A note on the bucket records the GitHub API URL with the repository's numeric ID,
+which stays stable across renames. The issue owns the bucket even after it closes.
+To open it on GitHub, pass the note's URL to `gh api` and read `html_url`.
+
+```sh
+gh api 'https://api.github.com/repositories/REPOSITORY_ID/issues/ISSUE_NUMBER' --jq .html_url
+```
 
 If an issue was created but its backlink could not be written, the next run
 looks for its exact marker among issues with the `crashlytics-sweep` label,

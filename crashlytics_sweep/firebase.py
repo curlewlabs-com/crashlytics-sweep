@@ -1,63 +1,14 @@
 """Read Crashlytics reports and notes and write note backlinks over v1alpha."""
 
-import http.client
 import json
-import sys
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable
-from email.message import Message
-from typing import IO, override
 
 from .response import SweepError, as_array, as_object, decode
+from .transport import Transport, TransportError, request, retry_request
 
 API_ROOT = "https://firebasecrashlytics.googleapis.com/v1alpha"
-READ_RETRY_DELAYS_SECONDS = (5, 20, 60)
-Transport = Callable[[str, str, bytes | None, dict[str, str]], tuple[int, bytes]]
-
-
-class TransportError(SweepError):
-    """The request failed before a complete response arrived."""
-
-
-class _NoRedirects(urllib.request.HTTPRedirectHandler):
-    @override
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: IO[bytes],
-        code: int,
-        msg: str,
-        headers: Message,
-        newurl: str,
-    ) -> None:
-        # The Firebase bearer token and OAuth exchange belong to fixed hosts.
-        return None
-
-
-def request(
-    method: str, url: str, body: bytes | None, headers: dict[str, str]
-) -> tuple[int, bytes]:
-    outgoing = urllib.request.Request(url, data=body, headers=headers, method=method)
-    try:
-        with urllib.request.build_opener(_NoRedirects()).open(
-            outgoing, timeout=60
-        ) as response:
-            return int(response.getcode()), bytes(response.read())
-    except urllib.error.HTTPError as exc:
-        with exc:
-            try:
-                return exc.code, exc.read()
-            except OSError, http.client.HTTPException:
-                # Preserve the HTTP classification if the error body is lost.
-                return exc.code, b""
-    except (OSError, http.client.HTTPException) as exc:
-        raise TransportError(f"connection failed ({type(exc).__name__})") from None
-    except ValueError:
-        # http.client can quote an invalid Authorization header in its error.
-        raise SweepError("HTTP request could not be sent") from None
 
 
 class CrashlyticsClient:
@@ -76,39 +27,22 @@ class CrashlyticsClient:
         self._sleep = sleep
 
     def _call(
-        self, method: str, url: str, operation: str, body: bytes | None = None
+        self, method: str, url: str, body: bytes | None = None
     ) -> tuple[int, bytes]:
         headers = {"Authorization": f"Bearer {self._token()}"}
         if body is not None:
             headers["Content-Type"] = "application/json"
-        try:
-            return self._transport(method, url, body, headers)
-        except TransportError as exc:
-            raise TransportError(f"{operation}: {exc}") from None
+        return self._transport(method, url, body, headers)
 
     def _read(self, url: str, operation: str) -> dict[str, object]:
-        for delay in (*READ_RETRY_DELAYS_SECONDS, None):
-            try:
-                status, body = self._call("GET", url, operation)
-            except TransportError as exc:
-                if delay is None:
-                    raise
-                failure = str(exc)
-            else:
-                if status == 200:
-                    return as_object(decode(body, operation), operation)
-                if status == 401:
-                    raise SweepError(
-                        f"{operation}: HTTP 401. Run firebase login --reauth."
-                    )
-                failure = f"{operation}: HTTP {status}"
-                if delay is None or (status != 429 and not 500 <= status < 600):
-                    raise SweepError(failure)
-
-            print(f"{failure}. Retrying in {delay}s.", file=sys.stderr)
-            self._sleep(delay)
-
-        raise AssertionError("read loop must return or raise")
+        status, body = retry_request(
+            lambda: self._call("GET", url), operation, self._sleep
+        )
+        if status == 401:
+            raise SweepError(f"{operation}: HTTP 401. Run firebase login --reauth.")
+        if status != 200:
+            raise SweepError(f"{operation}: HTTP {status}")
+        return as_object(decode(body, operation), operation)
 
     def _pages(
         self, path: str, params: dict[str, str], field: str
@@ -150,11 +84,13 @@ class CrashlyticsClient:
         # A timeout can follow a successful write. The next sweep reads back
         # the note before deciding whether it still needs to write.
         operation = f"Create Crashlytics backlink for {issue_id}"
-        status, _ = self._call(
-            "POST",
-            f"{self._root}/issues/{issue_id}/notes",
-            operation,
-            json.dumps({"body": note}).encode(),
-        )
+        try:
+            status, _ = self._call(
+                "POST",
+                f"{self._root}/issues/{issue_id}/notes",
+                json.dumps({"body": note}).encode(),
+            )
+        except TransportError as exc:
+            raise SweepError(f"{operation}: {exc}") from None
         if status not in (200, 201):
             raise SweepError(f"{operation}: HTTP {status}")

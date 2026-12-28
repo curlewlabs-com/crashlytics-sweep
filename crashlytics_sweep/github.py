@@ -3,9 +3,9 @@
 import json
 from dataclasses import dataclass
 
-from gh_transient import read_gh, read_gh_pages, run_gh
+from gh_transient import GhError, read_gh, read_gh_pages, run_gh
 
-from .bucket import ISSUE_MARKER
+from .bucket import ISSUE_MARKER, github_issue_url, github_repository_url
 from .response import SweepError, as_array, as_object, decode, string_field
 
 LABEL = "crashlytics-sweep"
@@ -33,7 +33,7 @@ class GitHubIssues:
 
     @property
     def _endpoint(self) -> str:
-        return f"{API}/repositories/{self.repository_id}"
+        return github_repository_url(self.repository_id)
 
     def check_filing(self) -> None:
         if not self.can_set_labels:
@@ -42,7 +42,14 @@ class GitHubIssues:
             )
         # GitHub can silently omit labels from issue creation; verify the
         # configured label exists before creating anything with it.
-        read_gh(["api", f"{self._endpoint}/labels/{LABEL}"], confirm_http_status=True)
+        try:
+            read_gh(
+                ["api", f"{self._endpoint}/labels/{LABEL}"], confirm_http_status=True
+            )
+        except GhError as exc:
+            if exc.diagnostic.confirmed_http_status != 404:
+                raise
+            raise SweepError(f"Missing GitHub label {LABEL} in {self.name}") from None
 
     def issue_markers(self, wanted: set[str]) -> dict[str, int]:
         found: dict[str, int] = {}
@@ -89,15 +96,16 @@ class GitHubIssues:
         number = _positive_int(issue, "number")
         if not _has_sweep_label(issue):
             raise SweepError(
-                f"Issue https://github.com/{self.name}/issues/{number} was created "
-                f"without the {LABEL} label. Add the label before rerunning."
+                f"Issue {github_issue_url(self.repository_id, number)} was created "
+                f"without the {LABEL} label. Read its html_url with gh api "
+                "and add the label before rerunning."
             )
         return number
 
 
 def _has_sweep_label(issue: dict[str, object]) -> bool:
     return any(
-        string_field(as_object(label, "GitHub label"), "name") == LABEL
+        string_field(as_object(label, "GitHub label"), "name").casefold() == LABEL
         for label in as_array(issue.get("labels", []), "GitHub labels")
     )
 
