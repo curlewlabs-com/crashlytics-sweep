@@ -17,6 +17,8 @@ from .response import SweepError, as_object, decode, is_object
 from .transport import Transport, request, retry_request
 
 TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
+# google-auth 2.63.7 exports the HTTP statuses in google.auth.transport,
+# but defines the OAuth codes inside google.oauth2._client._can_retry.
 _TRANSIENT_OAUTH_ERRORS = {
     "internal_failure",
     "server_error",
@@ -85,8 +87,11 @@ def _oauth_error_fields(body: bytes) -> tuple[str, str]:
     )
 
 
-def _transient_oauth_error(body: bytes) -> bool:
-    return any(field in _TRANSIENT_OAUTH_ERRORS for field in _oauth_error_fields(body))
+def _retry_oauth_response(status: int, body: bytes) -> bool:
+    return status in google.auth.transport.DEFAULT_RETRYABLE_STATUS_CODES or (
+        status != 200
+        and any(field in _TRANSIENT_OAUTH_ERRORS for field in _oauth_error_fields(body))
+    )
 
 
 class _Request(google.auth.transport.Request):
@@ -112,7 +117,7 @@ class _Request(google.auth.transport.Request):
             lambda: self._transport(method, url, body, dict(headers or {})),
             "Firebase login exchange",
             self._sleep,
-            retry_error=_transient_oauth_error,
+            retry_response=_retry_oauth_response,
         )
         if status != 200:
             code, _ = _oauth_error_fields(payload)

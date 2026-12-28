@@ -3,6 +3,8 @@ import unittest
 import urllib.parse
 from collections import deque
 
+from google.auth.transport import DEFAULT_RETRYABLE_STATUS_CODES
+
 from crashlytics_sweep.firebase import CrashlyticsClient
 from crashlytics_sweep.login import FirebaseLogin
 from crashlytics_sweep.response import SweepError
@@ -110,3 +112,42 @@ class FirebaseTest(unittest.TestCase):
         self.assertEqual(str(failure.exception), "Firebase login exchange: HTTP 400")
         self.assertEqual(len(self.urls), 4)
         self.assertEqual(self.delays, [5, 20, 60])
+
+    def test_login_exhausts_one_budget_for_each_google_auth_retry_case(self) -> None:
+        responses = [(int(status), b"") for status in DEFAULT_RETRYABLE_STATUS_CODES]
+        # Google Auth checks either field, even on OAuth responses that arrive
+        # with a non-200 success-range status.
+        responses.extend(
+            [
+                (400, b'{"error":"internal_failure"}'),
+                (400, b'{"error_description":"server_error"}'),
+                (201, b'{"error":"temporarily_unavailable"}'),
+            ]
+        )
+
+        for status, body in responses:
+            with self.subTest(status=status, body=body):
+                self.responses = deque([(status, body)] * 4)
+                self.urls.clear()
+                self.delays.clear()
+                login = FirebaseLogin(
+                    "test-refresh", transport=self._transport, sleep=self.delays.append
+                )
+
+                with self.assertRaisesRegex(SweepError, f"HTTP {status}"):
+                    login.token()
+
+                self.assertEqual(len(self.urls), 4)
+                self.assertEqual(self.delays, [5, 20, 60])
+
+    def test_login_recovers_from_an_empty_http_408(self) -> None:
+        self.responses.extend(
+            [(408, b""), (200, b'{"access_token":"synthetic","expires_in":3600}')]
+        )
+        login = FirebaseLogin(
+            "test-refresh", transport=self._transport, sleep=self.delays.append
+        )
+
+        self.assertEqual(login.token(), "synthetic")
+        self.assertEqual(len(self.urls), 2)
+        self.assertEqual(self.delays, [5])

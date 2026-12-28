@@ -61,7 +61,7 @@ def retry_request(
     operation: str,
     sleep: Callable[[float], None],
     *,
-    retry_error: Callable[[bytes], bool] | None = None,
+    retry_response: Callable[[int, bytes], bool] | None = None,
 ) -> tuple[int, bytes]:
     for delay in (*READ_RETRY_DELAYS_SECONDS, None):
         try:
@@ -72,7 +72,7 @@ def retry_request(
             if (
                 status != 429
                 and not 500 <= status < 600
-                and (status < 300 or retry_error is None or not retry_error(body))
+                and (retry_response is None or not retry_response(status, body))
             ):
                 return status, body
             failure = f"{operation}: HTTP {status}"
