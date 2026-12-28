@@ -5,11 +5,16 @@ from dataclasses import dataclass
 
 from gh_transient import GhError, read_gh, read_gh_pages, run_gh
 
-from .bucket import ISSUE_MARKER, github_issue_url, github_repository_url
+from .bucket import ISSUE_MARKER
+from .github_routes import (
+    github_issue_url,
+    github_issues_url,
+    github_repository_lookup_url,
+    github_repository_url,
+)
 from .response import SweepError, as_array, as_object, decode, string_field
 
 LABEL = "crashlytics-sweep"
-API = "https://api.github.com"
 
 
 @dataclass(frozen=True)
@@ -20,7 +25,9 @@ class GitHubIssues:
 
     @classmethod
     def resolve(cls, name: str) -> GitHubIssues:
-        raw = read_gh(["api", f"{API}/repos/{name}"], confirm_http_status=True)
+        raw = read_gh(
+            ["api", github_repository_lookup_url(name)], confirm_http_status=True
+        )
         repo = as_object(decode(raw, "Resolve GitHub repository"), "GitHub repository")
         # The repository id outlives changes to the owner and name. Use it
         # for API calls as well, since a renamed slug can be reassigned.
@@ -55,7 +62,7 @@ class GitHubIssues:
         found: dict[str, int] = {}
         # Filter at the repository endpoint to avoid its unrelated issue and
         # PR history and to see filings before search has indexed them.
-        url = f"{self._endpoint}/issues?state=all&labels={LABEL}&per_page=100"
+        url = f"{github_issues_url(self.repository_id)}?state=all&labels={LABEL}&per_page=100"
         for page in read_gh_pages(url):
             for raw in as_array(decode(page, "List sweep issues"), "GitHub issues"):
                 issue = as_object(raw, "GitHub issue")
@@ -87,7 +94,14 @@ class GitHubIssues:
         # A timed-out POST may have landed. Recovery uses the label and issue
         # marker on the next run, so the write is sent only once here.
         raw = run_gh(
-            ["api", f"{self._endpoint}/issues", "--method", "POST", "--input", "-"],
+            [
+                "api",
+                github_issues_url(self.repository_id),
+                "--method",
+                "POST",
+                "--input",
+                "-",
+            ],
             stdin=json.dumps({"title": title, "body": body, "labels": [LABEL]}),
             confirm_http_status=True,
             retry_from_http_status=False,

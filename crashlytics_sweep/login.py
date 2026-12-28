@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from collections.abc import Callable, Mapping
@@ -16,6 +17,11 @@ from .response import SweepError, as_object, decode, is_object
 from .transport import Transport, request, retry_request
 
 TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
+_TRANSIENT_OAUTH_ERRORS = {
+    "internal_failure",
+    "server_error",
+    "temporarily_unavailable",
+}
 
 # The refresh grant is bound to the Firebase CLI's published installed-app
 # client. Its public client identifier and client secret are in
@@ -64,6 +70,25 @@ class _Response(google.auth.transport.Response):
         return self._body
 
 
+def _oauth_error_fields(body: bytes) -> tuple[str, str]:
+    try:
+        payload: object = json.loads(body)
+    except ValueError, RecursionError:
+        return "", ""
+    if not is_object(payload):
+        return "", ""
+    code = payload.get("error")
+    description = payload.get("error_description")
+    return (
+        code if isinstance(code, str) else "",
+        description if isinstance(description, str) else "",
+    )
+
+
+def _transient_oauth_error(body: bytes) -> bool:
+    return any(field in _TRANSIENT_OAUTH_ERRORS for field in _oauth_error_fields(body))
+
+
 class _Request(google.auth.transport.Request):
     """Reuse the fixed-host HTTP transport for the Google Auth exchange."""
 
@@ -81,16 +106,23 @@ class _Request(google.auth.transport.Request):
         timeout: float | None = None,
         **kwargs: object,
     ) -> _Response:
-        # Retrying here covers gateway responses before Google Auth tries to
-        # parse an OAuth payload and puts status and connection retries under
-        # the same attempt budget.
-        return _Response(
-            *retry_request(
-                lambda: self._transport(method, url, body, dict(headers or {})),
-                "Firebase login exchange",
-                self._sleep,
-            )
+        # Expose only a successful exchange to Google Auth, which would
+        # otherwise retry an OAuth error and restart the transport budget.
+        status, payload = retry_request(
+            lambda: self._transport(method, url, body, dict(headers or {})),
+            "Firebase login exchange",
+            self._sleep,
+            retry_error=_transient_oauth_error,
         )
+        if status != 200:
+            code, _ = _oauth_error_fields(payload)
+            if code == "invalid_grant":
+                raise SweepError(
+                    "Firebase login rejected. Run firebase login --reauth."
+                )
+            # OAuth failure messages may echo the refresh grant.
+            raise SweepError(f"Firebase login exchange: HTTP {status}")
+        return _Response(status, payload)
 
 
 class FirebaseLogin:
@@ -127,17 +159,6 @@ class FirebaseLogin:
     def _refresh(self) -> None:
         try:
             self._credentials.refresh(self._request)  # type: ignore[no-untyped-call]  # pyright: ignore[reportUnknownMemberType]
-        except google.auth.exceptions.RefreshError as exc:
-            # OAuth failure messages may echo the refresh grant. Only the
-            # structured invalid_grant code identifies a rejected login.
-            if any(
-                is_object(arg) and arg.get("error") == "invalid_grant"
-                for arg in exc.args
-            ):
-                raise SweepError(
-                    "Firebase login rejected. Run firebase login --reauth."
-                ) from None
-            raise SweepError("Firebase login exchange failed") from None
         except (
             google.auth.exceptions.GoogleAuthError,
             TypeError,

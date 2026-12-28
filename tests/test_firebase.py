@@ -70,6 +70,8 @@ class FirebaseTest(unittest.TestCase):
                 raise TransportError("connection closed")
             if len(self.urls) == 2:
                 return 502, b"Bad Gateway"
+            if len(self.urls) == 3:
+                return 400, b'{"error":"temporarily_unavailable"}'
             assert body is not None
             form.update(urllib.parse.parse_qs(body.decode()))
             return 200, json.dumps(
@@ -81,6 +83,30 @@ class FirebaseTest(unittest.TestCase):
         )
         self.assertEqual(login.token(), "synthetic")
         self.assertEqual(login.token(), "synthetic")
-        self.assertEqual(len(self.urls), 3)
-        self.assertEqual(self.delays, [5, 20])
+        self.assertEqual(len(self.urls), 4)
+        self.assertEqual(self.delays, [5, 20, 60])
         self.assertEqual(form["refresh_token"], ["test-refresh"])
+
+    def test_login_does_not_restart_a_spent_budget_for_an_oauth_error(self) -> None:
+        self.responses.extend(
+            [
+                TransportError("connection closed"),
+                (502, b"Bad Gateway"),
+                (429, b"Too Many Requests"),
+                (
+                    400,
+                    b'{"error":"temporarily_unavailable","error_description":"test-refresh"}',
+                ),
+                (200, b'{"access_token":"synthetic","expires_in":3600}'),
+            ]
+        )
+        login = FirebaseLogin(
+            "test-refresh", transport=self._transport, sleep=self.delays.append
+        )
+
+        with self.assertRaises(SweepError) as failure:
+            login.token()
+
+        self.assertEqual(str(failure.exception), "Firebase login exchange: HTTP 400")
+        self.assertEqual(len(self.urls), 4)
+        self.assertEqual(self.delays, [5, 20, 60])
