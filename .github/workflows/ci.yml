@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # renovate: datasource=python-version depName=python
+          python-version: "3.14.11"
+      - run: python -m pip install -r requirements.txt -r requirements-dev.txt
+      - run: mypy
+      - run: python -m unittest discover -s tests -v
+      - run: python -m crashlytics_sweep --help
+
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # renovate: datasource=python-version depName=python
+          python-version: "3.14.11"
+      - run: python -m pip install --target .ci-deps -r requirements.txt
+      - uses: curlewlabs-com/ci-baseline@bc1e2825bd4c68f75dae58846cd0597f10a1d8aa # v0.3.25
+        with:
+          python-search-paths: .ci-deps
+
+  conclusion:
+    needs: [test, baseline]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    if: always()
+    steps:
+      - name: Require every job to pass
+        env:
+          TEST: ${{ needs.test.result }}
+          BASELINE: ${{ needs.baseline.result }}
+        run: test "$TEST" = success && test "$BASELINE" = success
