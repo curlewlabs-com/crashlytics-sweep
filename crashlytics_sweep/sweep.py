@@ -30,7 +30,7 @@ def _plan(
             raise SweepError(f"Crashlytics returned duplicate bucket {bucket.issue_id}")
         seen.add(bucket.issue_id)
         notes = firebase.list_notes(bucket.issue_id)
-        if tracking_number(github.repo, notes) is None:
+        if tracking_number(github.repository_id, notes) is None:
             missing[bucket.marker] = bucket
     print(f"Read {len(seen)} Crashlytics buckets")
     if not missing:
@@ -67,6 +67,8 @@ def run_sweep(
     if not file:
         return
 
+    if created:
+        github.check_filing()
     for filing in plan:
         issue = filing.existing_issue
         if issue is None:
@@ -74,5 +76,12 @@ def run_sweep(
                 filing.bucket.issue_title, filing.bucket.issue_body
             )
             print(f"Created issue #{issue} for bucket {filing.bucket.issue_id}")
-        firebase.create_note(filing.bucket.issue_id, tracking_note(github.repo, issue))
+        note = tracking_note(github.name, github.repository_id, issue)
+        try:
+            firebase.create_note(filing.bucket.issue_id, note)
+        except SweepError as exc:
+            raise SweepError(
+                f"{exc}. If the bucket is outside the report, add this note "
+                f"at {filing.bucket.console_uri}: {note}"
+            ) from None
         print(f"Linked bucket {filing.bucket.issue_id} to issue #{issue}")

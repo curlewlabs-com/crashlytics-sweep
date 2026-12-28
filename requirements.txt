@@ -1,6 +1,6 @@
 cffi==2.1.1
 cryptography==50.0.1
-gh-transient @ git+https://github.com/curlewlabs-com/gh-transient.git@bee604c30d49dd01e89b2fd8852a2d7c525824b9
+gh-transient @ git+https://github.com/curlewlabs-com/gh-transient.git@v0.9.1
 google-auth==2.63.7
 pyasn1==0.6.5
 pyasn1-modules==0.4.2

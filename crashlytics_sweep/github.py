@@ -1,54 +1,109 @@
-"""Read recovery markers from GitHub and file issues through the GitHub CLI."""
+"""Scope GitHub issue recovery and filing to a resolved repository."""
 
 import json
+from dataclasses import dataclass
 
-from gh_transient import read_gh_pages, run_gh
+from gh_transient import read_gh, read_gh_pages, run_gh
 
-from .response import SweepError, as_array, as_object, decode
+from .bucket import ISSUE_MARKER
+from .response import SweepError, as_array, as_object, decode, string_field
+
+LABEL = "crashlytics-sweep"
+API = "https://api.github.com"
 
 
+@dataclass(frozen=True)
 class GitHubIssues:
-    def __init__(self, repo: str) -> None:
-        self.repo = repo
-        self._endpoint = f"https://api.github.com/repos/{repo}/issues"
+    name: str
+    repository_id: int
+    can_set_labels: bool
+
+    @classmethod
+    def resolve(cls, name: str) -> GitHubIssues:
+        raw = read_gh(["api", f"{API}/repos/{name}"], confirm_http_status=True)
+        repo = as_object(decode(raw, "Resolve GitHub repository"), "GitHub repository")
+        # The repository id outlives changes to the owner and name. Use it
+        # for API calls as well, since a renamed slug can be reassigned.
+        permissions = as_object(repo.get("permissions", {}), "GitHub permissions")
+        return cls(
+            string_field(repo, "full_name"),
+            _positive_int(repo, "id"),
+            permissions.get("push") is True,
+        )
+
+    @property
+    def _endpoint(self) -> str:
+        return f"{API}/repositories/{self.repository_id}"
+
+    def check_filing(self) -> None:
+        if not self.can_set_labels:
+            raise SweepError(
+                f"Filing requires write access to set labels in {self.name}"
+            )
+        # GitHub can silently omit labels from issue creation; verify the
+        # configured label exists before creating anything with it.
+        read_gh(["api", f"{self._endpoint}/labels/{LABEL}"], confirm_http_status=True)
 
     def issue_markers(self, wanted: set[str]) -> dict[str, int]:
         found: dict[str, int] = {}
-        # The REST list includes newly filed issues even before search indexes
-        # them, which is when a failed backlink write most needs recovery.
-        for page in read_gh_pages(f"{self._endpoint}?state=all&per_page=100"):
-            for raw in as_array(decode(page, "List GitHub issues"), "GitHub issues"):
+        # Filter at the repository endpoint to avoid its unrelated issue and
+        # PR history and to see filings before search has indexed them.
+        url = f"{self._endpoint}/issues?state=all&labels={LABEL}&per_page=100"
+        for page in read_gh_pages(url):
+            for raw in as_array(decode(page, "List sweep issues"), "GitHub issues"):
                 issue = as_object(raw, "GitHub issue")
-                if "pull_request" in issue:
+                if "pull_request" in issue or not _has_sweep_label(issue):
                     continue
                 body = issue.get("body")
                 if body is None:
                     continue
                 if not isinstance(body, str):
                     raise SweepError("GitHub issue body must be a string")
-                for marker in wanted.intersection(body.splitlines()):
-                    number = _issue_number(issue)
-                    if marker in found and found[marker] != number:
-                        raise SweepError(f"Multiple GitHub issues carry {marker}")
-                    found[marker] = number
+                markers = [
+                    line for line in body.splitlines() if line.startswith(ISSUE_MARKER)
+                ]
+                matches = wanted.intersection(markers)
+                if not matches:
+                    continue
+                number = _positive_int(issue, "number")
+                if len(markers) != 1:
+                    raise SweepError(
+                        f"GitHub issue #{number} has ambiguous Crashlytics markers"
+                    )
+                marker = markers[0]
+                if marker in found and found[marker] != number:
+                    raise SweepError(f"Multiple GitHub issues carry {marker}")
+                found[marker] = number
         return found
 
     def create_issue(self, title: str, body: str) -> int:
-        # A timed-out POST may have landed. Recovery uses the issue marker on
-        # the next run, so the write is sent only once here.
+        # A timed-out POST may have landed. Recovery uses the label and issue
+        # marker on the next run, so the write is sent only once here.
         raw = run_gh(
-            ["api", self._endpoint, "--method", "POST", "--input", "-"],
-            stdin=json.dumps({"title": title, "body": body}),
+            ["api", f"{self._endpoint}/issues", "--method", "POST", "--input", "-"],
+            stdin=json.dumps({"title": title, "body": body, "labels": [LABEL]}),
             confirm_http_status=True,
             retry_from_http_status=False,
         )
-        return _issue_number(
-            as_object(decode(raw, "Create GitHub issue"), "GitHub issue")
-        )
+        issue = as_object(decode(raw, "Create GitHub issue"), "GitHub issue")
+        number = _positive_int(issue, "number")
+        if not _has_sweep_label(issue):
+            raise SweepError(
+                f"Issue https://github.com/{self.name}/issues/{number} was created "
+                f"without the {LABEL} label. Add the label before rerunning."
+            )
+        return number
 
 
-def _issue_number(issue: dict[str, object]) -> int:
-    number = issue.get("number")
-    if isinstance(number, bool) or not isinstance(number, int) or number < 1:
-        raise SweepError("GitHub issue number must be a positive integer")
-    return number
+def _has_sweep_label(issue: dict[str, object]) -> bool:
+    return any(
+        string_field(as_object(label, "GitHub label"), "name") == LABEL
+        for label in as_array(issue.get("labels", []), "GitHub labels")
+    )
+
+
+def _positive_int(fields: dict[str, object], key: str) -> int:
+    value = fields.get(key)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise SweepError(f"GitHub {key} must be a positive integer")
+    return value

@@ -11,8 +11,13 @@ The first tagged release is pending. Use Python 3.14 and install the
 [Firebase CLI](https://firebase.google.com/docs/cli) and the
 [GitHub CLI](https://cli.github.com/). Sign in with `firebase login` and
 `gh auth login --hostname github.com`. The Firebase account needs to read reports
-and notes and, in filing mode, add notes. The GitHub account needs access to
-the destination repository and permission to create issues there.
+and notes and, in filing mode, add notes. The GitHub account needs write access
+to create labeled issues in the destination. Create the sweep's label once there,
+using the same repository you pass to the command:
+
+```sh
+gh label create crashlytics-sweep --repo OWNER/REPO --description "Filed by Crashlytics Sweep"
+```
 
 From the source checkout:
 
@@ -27,10 +32,11 @@ Find the project number and Firebase App ID in Firebase project settings. The
 App ID identifies the registered mobile app, such as
 `1:123456789012:android:0123456789abcdef`. Run the command once per app.
 
-The command previews new issues and backlink repairs for open Crashlytics buckets. Add `--file` to apply the
-plan. If the number of new issues exceeds `--max-file`, it prints the plan and
-exits before any writes. Adjust `--lookback-days` if ingestion lag or an
-interrupted schedule calls for a wider window.
+The command previews new issues and backlink repairs for open Crashlytics
+buckets. Add `--file` to apply the plan. If the number of new issues exceeds
+`--max-file`, it prints the plan and exits before any writes. Adjust
+`--lookback-days` if ingestion lag or an interrupted schedule calls for a wider
+window.
 
 Issue titles use the Crashlytics bucket title, which can include application
 details. The issue body includes aggregate counts and a link to the console.
@@ -39,16 +45,18 @@ Choose a GitHub repository whose visibility is suitable for that information.
 ## How repeat runs work
 
 A bucket's identity comes from its Firebase App ID and Crashlytics issue ID.
-A note on the bucket links to the GitHub issue in the selected repository.
-That issue owns the bucket even after it closes.
+A note on the bucket links to the GitHub issue and records the repository's
+numeric ID, which stays stable across renames. That issue owns the bucket even
+after it closes.
 
 If an issue was created but its backlink could not be written, the next run
-looks for the exact marker in GitHub issue bodies and creates the missing
-note. It reads both open and closed issues through the repository's issues
-endpoint so a newly filed issue is visible without waiting for search to index
-it. A failed read aborts planning. After a failed write, fix the reported
-problem and rerun the sweep. Run one filing process at a time for each app and
-repository pair.
+looks for its exact marker among issues with the `crashlytics-sweep` label,
+including closed issues. Keep the label and the marker on sweep filings.
+A failed read aborts planning. If a note write failed and the bucket is
+still in the report window, fix the reported problem and rerun. If the bucket
+has closed or aged out, open the Firebase console link in the error and add
+the exact printed note if it is missing. Run one filing process at a time for
+each app and repository pair.
 
 ## License
 

@@ -58,21 +58,26 @@ class FirebaseTest(unittest.TestCase):
         self.assertEqual(len(self.urls), 1)
         self.assertEqual(self.delays, [])
 
-    def test_login_refreshes_via_google_auth_and_reuses_valid_token(self) -> None:
+    def test_login_retries_a_dropped_refresh_and_reuses_the_token(self) -> None:
         form: dict[str, list[str]] = {}
 
         def exchange(
             method: str, url: str, body: bytes | None, headers: dict[str, str]
         ) -> tuple[int, bytes]:
             self.urls.append(url)
+            if len(self.urls) == 1:
+                raise TransportError("connection closed")
             assert body is not None
             form.update(urllib.parse.parse_qs(body.decode()))
             return 200, json.dumps(
                 {"access_token": "synthetic", "expires_in": 3600}
             ).encode()
 
-        login = FirebaseLogin("test-refresh", transport=exchange)
+        login = FirebaseLogin(
+            "test-refresh", transport=exchange, sleep=self.delays.append
+        )
         self.assertEqual(login.token(), "synthetic")
         self.assertEqual(login.token(), "synthetic")
-        self.assertEqual(len(self.urls), 1)
+        self.assertEqual(len(self.urls), 2)
+        self.assertEqual(self.delays, [5])
         self.assertEqual(form["refresh_token"], ["test-refresh"])

@@ -74,7 +74,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Sweeping {args.app_id} into {args.repo}")
         run_sweep(
             firebase,
-            GitHubIssues(args.repo),
+            GitHubIssues.resolve(args.repo),
             args.app_id,
             now=datetime.now(UTC),
             lookback_days=args.lookback_days,

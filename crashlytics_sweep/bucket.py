@@ -76,16 +76,16 @@ def _count(metrics: dict[str, object], key: str) -> int:
     raise SweepError(f"Crashlytics metric {key} must be a decimal count")
 
 
-def tracking_note(repository: str, number: int) -> str:
-    return f"[tracked -> https://github.com/{repository}/issues/{number}]"
+def tracking_note(repository: str, repository_id: int, number: int) -> str:
+    return f"[tracked repo={repository_id} -> https://github.com/{repository}/issues/{number}]"
 
 
-def tracking_number(repository: str, notes: list[dict[str, object]]) -> int | None:
-    # The note lives in the Firebase bucket, outside the destination repo.
-    # Include that repo in the marker so an old link cannot suppress a filing
-    # at a different destination.
+def tracking_number(repository_id: int, notes: list[dict[str, object]]) -> int | None:
+    # The URL is for navigation. The numeric repository id owns matching so
+    # a renamed repository and a replacement at the old slug stay distinct.
     pattern = re.compile(
-        rf"\[tracked -> https://github\.com/{re.escape(repository)}/issues/([1-9][0-9]{{0,18}})\]"
+        rf"\[tracked repo={repository_id} -> https://github\.com/"
+        r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/issues/([1-9][0-9]{0,18})\]"
     )
     for note in notes:
         match = pattern.fullmatch(string_field(note, "body"))

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+import sys
+import time
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import override
 
@@ -11,7 +13,7 @@ import google.auth.exceptions
 import google.auth.transport
 from google.oauth2.credentials import Credentials
 
-from .firebase import Transport, request
+from .firebase import READ_RETRY_DELAYS_SECONDS, Transport, TransportError, request
 from .response import SweepError, as_object, decode, is_object
 
 TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
@@ -66,8 +68,9 @@ class _Response(google.auth.transport.Response):
 class _Request(google.auth.transport.Request):
     """Reuse the fixed-host HTTP transport for the Google Auth exchange."""
 
-    def __init__(self, transport: Transport) -> None:
+    def __init__(self, transport: Transport, sleep: Callable[[float], None]) -> None:
         self._transport = transport
+        self._sleep = sleep
 
     @override
     def __call__(
@@ -79,12 +82,33 @@ class _Request(google.auth.transport.Request):
         timeout: float | None = None,
         **kwargs: object,
     ) -> _Response:
-        return _Response(*self._transport(method, url, body, dict(headers or {})))
+        # Google Auth handles status-based retry. A failed connection has no
+        # response for that loop to inspect, so retry it at the transport seam.
+        for delay in (*READ_RETRY_DELAYS_SECONDS, None):
+            try:
+                return _Response(
+                    *self._transport(method, url, body, dict(headers or {}))
+                )
+            except TransportError as exc:
+                if delay is None:
+                    raise
+                print(
+                    f"Firebase login exchange: {exc}. Retrying in {delay}s.",
+                    file=sys.stderr,
+                )
+                self._sleep(delay)
+        raise AssertionError("refresh exchange must return or raise")
 
 
 class FirebaseLogin:
-    def __init__(self, refresh_token: str, transport: Transport = request) -> None:
-        self._request = _Request(transport)
+    def __init__(
+        self,
+        refresh_token: str,
+        transport: Transport = request,
+        *,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._request = _Request(transport, sleep)
         # google-auth's py.typed distribution leaves these calls unannotated.
         self._credentials = Credentials(  # type: ignore[no-untyped-call]  # pyright: ignore[reportUnknownMemberType]
             refresh_token=refresh_token,
